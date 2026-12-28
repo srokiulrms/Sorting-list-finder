@@ -49,6 +49,16 @@
         .btn-scan:hover { background: #444; }
         .btn-scan:disabled { cursor: wait; opacity: 0.7; }
         .scan-status { color: var(--text-muted); font-size: 0.85rem; }
+        .scan-crop-panel { margin: 0 0 14px; }
+        .scan-crop-panel[hidden] { display: none; }
+        .scan-crop-hint { color: var(--text-muted); font-size: 0.85rem; margin-bottom: 8px; }
+        .scan-image-wrap { position: relative; display: inline-block; max-width: 100%; line-height: 0; touch-action: none; }
+        .scan-image-preview { display: block; max-width: 100%; max-height: 65vh; object-fit: contain; }
+        .scan-crop-selection { position: absolute; border: 2px solid var(--dop-red); background: rgba(196, 18, 47, 0.14); pointer-events: none; }
+        .scan-crop-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+        .scan-crop-actions button { background: #2b2b2b; color: white; border: none; padding: 9px 12px; border-radius: 6px; font-size: 0.86rem; font-weight: 600; cursor: pointer; }
+        .scan-crop-actions button:hover { background: #444; }
+        .scan-crop-actions button:disabled { cursor: wait; opacity: 0.7; }
         .scan-panel { margin: 0 0 14px; }
         .scan-panel[hidden] { display: none; }
         .scan-panel label { display: block; font-size: 0.85rem; font-weight: 700; margin-bottom: 6px; }
@@ -214,6 +224,18 @@ footer {
                 <button type="button" class="btn-scan" id="scanAddressBtn"><i class="fa-solid fa-camera"></i> Scan letter address</button>
                 <input type="file" id="addressImageInput" accept="image/*" capture="environment" hidden>
                 <span class="scan-status" id="scanStatus" role="status" aria-live="polite">Photos are read on this device and are not uploaded.</span>
+            </div>
+            <div class="scan-crop-panel" id="scanCropPanel" hidden>
+                <p class="scan-crop-hint">Drag around the address label (include its PIN code), then scan the crop. You can also scan the full photo.</p>
+                <div class="scan-image-wrap" id="scanImageWrap">
+                    <img class="scan-image-preview" id="scanImagePreview" alt="Selected letter photo. Drag to select its address label.">
+                    <div class="scan-crop-selection" id="scanCropSelection" hidden></div>
+                </div>
+                <div class="scan-crop-actions">
+                    <button type="button" id="scanCropBtn">Scan selected label</button>
+                    <button type="button" id="scanFullImageBtn">Scan full photo</button>
+                    <button type="button" id="chooseAnotherImageBtn">Choose another photo</button>
+                </div>
             </div>
             <div class="scan-panel" id="scanPanel" hidden>
                 <label for="scannedAddressText">Recognized address (edit any OCR mistakes, then update suggestions)</label>
@@ -1040,7 +1062,17 @@ footer {
         const scanPanel = document.getElementById('scanPanel');
         const scannedAddressText = document.getElementById('scannedAddressText');
         const findAddressBtn = document.getElementById('findAddressBtn');
+        const scanCropPanel = document.getElementById('scanCropPanel');
+        const scanImageWrap = document.getElementById('scanImageWrap');
+        const scanImagePreview = document.getElementById('scanImagePreview');
+        const scanCropSelection = document.getElementById('scanCropSelection');
+        const scanCropBtn = document.getElementById('scanCropBtn');
+        const scanFullImageBtn = document.getElementById('scanFullImageBtn');
+        const chooseAnotherImageBtn = document.getElementById('chooseAnotherImageBtn');
         let ocrWorker = null;
+        let scanImageUrl = null;
+        let cropStart = null;
+        let cropSelection = null;
 
         function loadData() {
             directoryData = rawData.map((item, index) => ({
@@ -1319,17 +1351,80 @@ footer {
 
         scanAddressBtn.addEventListener('click', () => addressImageInput.click());
 
-        addressImageInput.addEventListener('change', async () => {
-            const image = addressImageInput.files[0];
-            addressImageInput.value = '';
-            if (!image) return;
+        function updateCropSelection(start, end) {
+            const left = Math.min(start.x, end.x);
+            const top = Math.min(start.y, end.y);
+            const width = Math.abs(end.x - start.x);
+            const height = Math.abs(end.y - start.y);
+            cropSelection = { left, top, width, height };
+            scanCropSelection.hidden = width < 0.01 || height < 0.01;
+            scanCropSelection.style.left = `${left * 100}%`;
+            scanCropSelection.style.top = `${top * 100}%`;
+            scanCropSelection.style.width = `${width * 100}%`;
+            scanCropSelection.style.height = `${height * 100}%`;
+        }
 
+        scanImageWrap.addEventListener('pointerdown', event => {
+            const bounds = scanImagePreview.getBoundingClientRect();
+            cropStart = {
+                x: Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width)),
+                y: Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height))
+            };
+            scanImageWrap.setPointerCapture(event.pointerId);
+            updateCropSelection(cropStart, cropStart);
+        });
+
+        scanImageWrap.addEventListener('pointermove', event => {
+            if (!cropStart) return;
+            const bounds = scanImagePreview.getBoundingClientRect();
+            updateCropSelection(cropStart, {
+                x: Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width)),
+                y: Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height))
+            });
+        });
+
+        function finishCropSelection() {
+            if (!cropStart) return;
+            cropStart = null;
+            if (cropSelection && cropSelection.width < 0.01 && cropSelection.height < 0.01) {
+                cropSelection = null;
+                scanCropSelection.hidden = true;
+            }
+        }
+
+        scanImageWrap.addEventListener('pointerup', finishCropSelection);
+        scanImageWrap.addEventListener('pointercancel', finishCropSelection);
+
+        function prepareOcrCanvas(image, selection) {
+            const sourceX = selection ? Math.round(selection.left * image.naturalWidth) : 0;
+            const sourceY = selection ? Math.round(selection.top * image.naturalHeight) : 0;
+            const sourceWidth = selection ? Math.round(selection.width * image.naturalWidth) : image.naturalWidth;
+            const sourceHeight = selection ? Math.round(selection.height * image.naturalHeight) : image.naturalHeight;
+            const scale = Math.min(3, 2400 / Math.max(sourceWidth, sourceHeight));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(sourceWidth * scale));
+            canvas.height = Math.max(1, Math.round(sourceHeight * scale));
+            const context = canvas.getContext('2d', { willReadFrequently: true });
+            context.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, canvas.width, canvas.height);
+
+            const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+            for (let index = 0; index < pixels.data.length; index += 4) {
+                const gray = pixels.data[index] * 0.299 + pixels.data[index + 1] * 0.587 + pixels.data[index + 2] * 0.114;
+                const enhanced = Math.max(0, Math.min(255, (gray - 128) * 1.35 + 128));
+                pixels.data[index] = enhanced;
+                pixels.data[index + 1] = enhanced;
+                pixels.data[index + 2] = enhanced;
+            }
+            context.putImageData(pixels, 0, 0);
+            return canvas;
+        }
+
+        async function runAddressOcr(selection) {
             scanAddressBtn.disabled = true;
+            scanCropBtn.disabled = true;
+            scanFullImageBtn.disabled = true;
             scanStatus.textContent = 'Preparing address reader...';
             try {
-                if (image.size > 20 * 1024 * 1024) {
-                    throw new Error('Choose an image smaller than 20 MB.');
-                }
                 if (!window.Tesseract) {
                     throw new Error('Address reader did not load. Check your connection and try again.');
                 }
@@ -1341,24 +1436,73 @@ footer {
                             }
                         }
                     });
+                    if (ocrWorker.setParameters) {
+                        await ocrWorker.setParameters({ tessedit_pageseg_mode: '6' });
+                    }
                 }
 
-                const { data } = await ocrWorker.recognize(image);
+                const canvas = prepareOcrCanvas(scanImagePreview, selection);
+                const { data } = await ocrWorker.recognize(canvas);
                 scannedAddressText.value = data.text.trim();
                 scanPanel.hidden = false;
                 if (!scannedAddressText.value) {
-                    scanStatus.textContent = 'No text was recognized. Try a clearer, well-lit photo.';
+                    scanStatus.textContent = 'No text was recognized. Try a closer, sharper photo or select just the address label.';
                     resultsContainer.replaceChildren();
                     statsCount.textContent = 'Ready to scan';
+                    scanCropPanel.hidden = false;
                     return;
                 }
                 renderAddressSuggestions(scannedAddressText.value);
             } catch (error) {
                 scanStatus.textContent = error.message || 'Could not read the image. Try another photo.';
+                scanCropPanel.hidden = false;
             } finally {
                 scanAddressBtn.disabled = false;
+                scanCropBtn.disabled = false;
+                scanFullImageBtn.disabled = false;
+            }
+        }
+
+        addressImageInput.addEventListener('change', async () => {
+            const image = addressImageInput.files[0];
+            addressImageInput.value = '';
+            if (!image) return;
+
+            try {
+                if (image.size > 20 * 1024 * 1024) {
+                    throw new Error('Choose an image smaller than 20 MB.');
+                }
+                if (scanImageUrl) {
+                    URL.revokeObjectURL(scanImageUrl);
+                }
+                scanImageUrl = URL.createObjectURL(image);
+                scanImagePreview.src = scanImageUrl;
+                await scanImagePreview.decode();
+                cropSelection = null;
+                scanCropSelection.hidden = true;
+                scanCropPanel.hidden = false;
+                scanPanel.hidden = true;
+                scanStatus.textContent = 'Drag over the address label, then choose a scan option.';
+            } catch (error) {
+                scanStatus.textContent = error.message || 'Could not open the image. Try another photo.';
             }
         });
+
+        scanCropBtn.addEventListener('click', () => {
+            if (!cropSelection || cropSelection.width < 0.02 || cropSelection.height < 0.02) {
+                scanStatus.textContent = 'Drag over the address label first, including its PIN code.';
+                return;
+            }
+            scanCropPanel.hidden = true;
+            runAddressOcr(cropSelection);
+        });
+
+        scanFullImageBtn.addEventListener('click', () => {
+            scanCropPanel.hidden = true;
+            runAddressOcr(null);
+        });
+
+        chooseAnotherImageBtn.addEventListener('click', () => addressImageInput.click());
 
         findAddressBtn.addEventListener('click', () => renderAddressSuggestions(scannedAddressText.value));
 
