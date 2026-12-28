@@ -43,6 +43,18 @@
         .voice-btn:hover, .voice-btn:active { color: var(--dop-red); background: #f1f3f5; }
         .voice-btn.listening { color: var(--dop-red); animation: pulse-mic 1s infinite alternate; }
         @keyframes pulse-mic { from { transform: scale(1); opacity: 1; } to { transform: scale(1.25); opacity: 0.6; } }
+
+        .scan-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; }
+        .btn-scan { background: #2b2b2b; color: white; border: none; padding: 10px 14px; border-radius: 6px; font-size: 0.9rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+        .btn-scan:hover { background: #444; }
+        .btn-scan:disabled { cursor: wait; opacity: 0.7; }
+        .scan-status { color: var(--text-muted); font-size: 0.85rem; }
+        .scan-panel { margin: 0 0 14px; }
+        .scan-panel[hidden] { display: none; }
+        .scan-panel label { display: block; font-size: 0.85rem; font-weight: 700; margin-bottom: 6px; }
+        .scan-address-text { width: 100%; min-height: 90px; padding: 10px; border: 1px solid var(--border-color); border-radius: 6px; font: inherit; resize: vertical; }
+        .btn-find-address { margin-top: 8px; background: var(--dop-red); color: white; border: none; padding: 9px 14px; border-radius: 6px; font-size: 0.88rem; font-weight: 600; cursor: pointer; }
+        .btn-find-address:hover { background: var(--dop-dark-red); }
         
         .filters-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
         .filter-select { padding: 10px 12px; border-radius: 6px; border: 1px solid var(--border-color); background-color: white; font-size: 0.9rem; color: var(--text-dark); min-width: 140px; flex: 1 1 180px; outline: none; cursor: pointer; font-weight: 500; }
@@ -198,6 +210,16 @@ footer {
                 <input type="text" id="searchInput" class="search-input" placeholder="Search village, PIN, office (e.g. Navada, Munger)..." autofocus>
                 <button type="button" class="voice-btn" id="voiceSearchBtn" title="Voice Search"><i class="fa-solid fa-microphone"></i></button>
             </div>
+            <div class="scan-row">
+                <button type="button" class="btn-scan" id="scanAddressBtn"><i class="fa-solid fa-camera"></i> Scan letter address</button>
+                <input type="file" id="addressImageInput" accept="image/*" capture="environment" hidden>
+                <span class="scan-status" id="scanStatus" role="status" aria-live="polite">Photos are read on this device and are not uploaded.</span>
+            </div>
+            <div class="scan-panel" id="scanPanel" hidden>
+                <label for="scannedAddressText">Recognized address (edit any OCR mistakes, then update suggestions)</label>
+                <textarea class="scan-address-text" id="scannedAddressText"></textarea>
+                <button type="button" class="btn-find-address" id="findAddressBtn">Update suggestions</button>
+            </div>
             <div class="filters-row">
                 <select id="pinFilter" class="filter-select"><option value="">All PIN Codes</option></select>
                 <select id="soFilter" class="filter-select"><option value="">All Parent SOs / HOs</option></select>
@@ -227,6 +249,7 @@ footer {
     <span id="didYouKnowText">chowkiya BO is under Fatehpur SO, Gaya RMS.</span>
 </div>
 
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js" defer></script>
     <script>
     // Register Service Worker
     if ('serviceWorker' in navigator) {
@@ -1011,6 +1034,13 @@ footer {
         const statsCount = document.getElementById('statsCount');
         const printMeta = document.getElementById('printMeta');
         const voiceSearchBtn = document.getElementById('voiceSearchBtn');
+        const scanAddressBtn = document.getElementById('scanAddressBtn');
+        const addressImageInput = document.getElementById('addressImageInput');
+        const scanStatus = document.getElementById('scanStatus');
+        const scanPanel = document.getElementById('scanPanel');
+        const scannedAddressText = document.getElementById('scannedAddressText');
+        const findAddressBtn = document.getElementById('findAddressBtn');
+        let ocrWorker = null;
 
         function loadData() {
             directoryData = rawData.map((item, index) => ({
@@ -1192,6 +1222,145 @@ footer {
                 </div>
             `;
         }
+
+        function getAddressSuggestions(address) {
+            const pinCodes = [...new Set(address.match(/\b\d{6}\b/g) || [])];
+            const stopWords = new Set(['india', 'bihar', 'district', 'state', 'village', 'post', 'office', 'road', 'near', 'the', 'and', 'to', 'of', 'letter', 'address', 'pincode', 'pin', 'town', 'house', 'ward']);
+            const tokens = [...new Set((address.toLowerCase().match(/[a-z]{3,}/g) || [])
+                .filter(token => !stopWords.has(token))
+                .map(phoneticNormalize)
+                .filter(token => token.length >= 3))];
+
+            const scoredResults = directoryData.map(item => {
+                const officeName = phoneticNormalize(item.name);
+                const parentName = phoneticNormalize(item.parentSO);
+                const villages = item.villages.map(phoneticNormalize);
+                let score = pinCodes.includes(item.pin) ? 12 : 0;
+
+                for (const token of tokens) {
+                    if (officeName.includes(token)) score += 5;
+                    else if (parentName.includes(token)) score += 4;
+                    else if (villages.some(village => village.includes(token))) score += 3;
+                }
+
+                return { item, score };
+            });
+            const pinResults = scoredResults.filter(result => pinCodes.includes(result.item.pin));
+            const results = pinResults.length ? pinResults : scoredResults;
+
+            return results
+                .filter(result => result.score > 0)
+                .sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name))
+                .slice(0, 8)
+                .map(result => result.item);
+        }
+
+        function renderAddressSuggestions(address) {
+            const suggestions = getAddressSuggestions(address);
+            resultsContainer.replaceChildren();
+
+            if (suggestions.length === 0) {
+                const emptyState = document.createElement('div');
+                emptyState.className = 'empty-state';
+                const title = document.createElement('h3');
+                title.textContent = 'No matching destinations found';
+                const message = document.createElement('p');
+                message.style.cssText = 'color: #777; margin-top: 5px;';
+                message.textContent = 'Check the recognized text or try a locality name or six-digit PIN from the current directory.';
+                emptyState.append(title, message);
+                resultsContainer.appendChild(emptyState);
+                statsCount.textContent = 'No suggestions';
+                scanStatus.textContent = 'No directory matches. You can edit the recognized address and update suggestions.';
+                return;
+            }
+
+            const container = document.createElement('div');
+            container.className = 'table-container';
+            const table = document.createElement('table');
+            table.className = 'directory-table';
+            table.innerHTML = '<thead><tr><th>PIN</th><th>Suggested office &amp; parent</th><th>Type</th><th>Coverage area / villages</th></tr></thead>';
+            const body = document.createElement('tbody');
+
+            for (const item of suggestions) {
+                const row = document.createElement('tr');
+                const pinCell = document.createElement('td');
+                const pinBadge = document.createElement('span');
+                pinBadge.className = 'pin-badge';
+                pinBadge.textContent = item.pin || 'N/A';
+                pinCell.appendChild(pinBadge);
+
+                const officeCell = document.createElement('td');
+                const officeName = document.createElement('span');
+                officeName.className = 'office-cell-name';
+                officeName.textContent = item.name;
+                const parentName = document.createElement('span');
+                parentName.className = 'office-cell-parent';
+                parentName.textContent = `Under ${item.parentSO}`;
+                officeCell.append(officeName, parentName);
+
+                const typeCell = document.createElement('td');
+                const typeBadge = document.createElement('span');
+                typeBadge.className = `type-badge ${item.typeClass}`;
+                typeBadge.textContent = item.type;
+                typeCell.appendChild(typeBadge);
+
+                const villageCell = document.createElement('td');
+                villageCell.textContent = item.villages.join(', ') || 'No locality details available';
+                row.append(pinCell, officeCell, typeCell, villageCell);
+                body.appendChild(row);
+            }
+
+            table.appendChild(body);
+            container.appendChild(table);
+            resultsContainer.appendChild(container);
+            statsCount.textContent = `${suggestions.length} address suggestion${suggestions.length === 1 ? '' : 's'}`;
+            scanStatus.textContent = 'Suggestions are based on the current local directory; verify the destination before sorting.';
+        }
+
+        scanAddressBtn.addEventListener('click', () => addressImageInput.click());
+
+        addressImageInput.addEventListener('change', async () => {
+            const image = addressImageInput.files[0];
+            addressImageInput.value = '';
+            if (!image) return;
+
+            scanAddressBtn.disabled = true;
+            scanStatus.textContent = 'Preparing address reader...';
+            try {
+                if (image.size > 20 * 1024 * 1024) {
+                    throw new Error('Choose an image smaller than 20 MB.');
+                }
+                if (!window.Tesseract) {
+                    throw new Error('Address reader did not load. Check your connection and try again.');
+                }
+                if (!ocrWorker) {
+                    ocrWorker = await window.Tesseract.createWorker('eng', 1, {
+                        logger: message => {
+                            if (message.status === 'recognizing text') {
+                                scanStatus.textContent = `Reading address... ${Math.round(message.progress * 100)}%`;
+                            }
+                        }
+                    });
+                }
+
+                const { data } = await ocrWorker.recognize(image);
+                scannedAddressText.value = data.text.trim();
+                scanPanel.hidden = false;
+                if (!scannedAddressText.value) {
+                    scanStatus.textContent = 'No text was recognized. Try a clearer, well-lit photo.';
+                    resultsContainer.replaceChildren();
+                    statsCount.textContent = 'Ready to scan';
+                    return;
+                }
+                renderAddressSuggestions(scannedAddressText.value);
+            } catch (error) {
+                scanStatus.textContent = error.message || 'Could not read the image. Try another photo.';
+            } finally {
+                scanAddressBtn.disabled = false;
+            }
+        });
+
+        findAddressBtn.addEventListener('click', () => renderAddressSuggestions(scannedAddressText.value));
 
         const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
         if (SpeechRecognition) {
