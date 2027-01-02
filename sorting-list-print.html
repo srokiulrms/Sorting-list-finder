@@ -26,7 +26,7 @@
     table { width: 100%; border-collapse: collapse; min-width: 760px; }
     th, td { padding: 10px; border: 1px solid #777; text-align: left; vertical-align: top; }
     th { background: #e5e5e5; font-weight: 900; }
-    td { font-weight: 700; }
+    td { font-weight: 600; }
     .areas { white-space: pre-wrap; }
     .error { color: #900c22; font-weight: 800; }
     @media print {
@@ -35,10 +35,11 @@
       header { background: #fff; color: #000; border-bottom: 3px solid #000; padding: 0 0 10px; }
       header h1 { font-size: 18pt; }
       .controls { display: none !important; }
+      .pdf-help { display: none !important; }
       .summary { border: 0; padding: 8px 0; margin: 0; }
       .table-wrap { overflow: visible; border: 0; }
-      table { min-width: 0; font-size: 9pt; }
-      th, td { padding: 5px; border: 1px solid #333; }
+      table { min-width: 0; font-size: 10pt; }
+      th, td { padding: 6px; border: 1px solid #333; }
       th { background: #ddd !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
       tr { break-inside: avoid; }
     }
@@ -59,9 +60,10 @@
       </label>
       <button id="downloadCsv" type="button">Download all CSV</button>
       <button id="downloadPrint" class="secondary" type="button">Download printable HTML</button>
-      <button id="printBtn" type="button">Print current list</button>
+      <button id="printBtn" type="button">Save as PDF / Print</button>
     </section>
     <div id="status" class="summary" role="status">Loading directory…</div>
+    <p class="pdf-help">In the print dialog, choose <strong>Save as PDF</strong> to download a PDF copy.</p>
     <div class="table-wrap">
       <table>
         <thead><tr><th>PIN code</th><th>Parent SO / HO</th><th>Sorting office / beat</th><th>Type</th><th>Sorting list / covered localities</th></tr></thead>
@@ -159,7 +161,8 @@
       const start = source.indexOf(startMarker);
       const end = source.indexOf('\n];', start);
       if (start < 0 || end < 0) throw new Error('Could not locate the sorting-list data in index.html.');
-      directory = JSON.parse(source.slice(start + 'let rawData = '.length, end + 2));
+      const dataSource = source.slice(start + 'let rawData = '.length, end + 2).replace(/,\s*\]$/, ']');
+      directory = JSON.parse(dataSource);
       const pins = [...new Set(directory.map(row => String(row[1] || '').trim()).filter(Boolean))].sort();
       for (const pin of pins) {
         const option = document.createElement('option');
